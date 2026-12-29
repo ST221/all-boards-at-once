@@ -8,7 +8,7 @@ get numbers 0, 1, 2, ...; a whole number with one bit for each way to fill them 
 still fit, and each digit strikes out the rest with one AND.
 """
 import os
-from itertools import compress
+from itertools import accumulate, compress
 
 SIZE = 12                     # cells in one table of fillings
 PRIVATE = 1 << SIZE           # a key: cells of the table + PRIVATE * private cells + WANT * wanted mines
@@ -240,7 +240,7 @@ def every(text):
     return out
 
 
-def left(w, boards, live, shared, private, w0, w1, w2, size):
+def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
     """Settle what the rules left, board by board. Returns new mines and safe cells, and the boards
     that nothing fits."""
     mines = bytearray(b'0') * size
@@ -258,10 +258,8 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
     j = c = 0
     p = digits[0]
     a0 = w + 1; a2 = w - 1
-    end = 2 * w
     bits = [1 << i for i in range(SIZE)] * 80
-    for number, rows, line in boards:
-        end += (rows + 1) * w
+    for number, end in zip(numbers, ends_at):
         if p >= end:
             continue
         j0 = j
@@ -417,31 +415,36 @@ BITS = bytes.maketrans(b'01', b'\0\1')
 
 
 def solve(data):
-    lines = data.split(b'\n')
-    total = int(lines[0])
-    widths = {}
-    at = 1
+    at = data.index(b'\n') + 1
+    total = int(data[:at])
+    widths = {}                               # columns: (board numbers, rows, texts)
     for number in range(total):
-        rows, columns = lines[at].split()
+        end = data.index(b'\n', at) + 1
+        rows, columns = data[at:end].split()
         rows = int(rows)
-        at += 1
-        widths.setdefault(columns, []).append((number, rows, at))
-        at += rows
+        at = end + rows * (int(columns) + 1)
+        if columns not in widths:
+            widths[columns] = [], [], []
+        numbers, heights, texts = widths[columns]
+        numbers.append(number)
+        heights.append(rows)
+        texts.append(data[end:at])
     signs = b'012345678.F\n!'                    # digits as they are; the rest are codes from 12 to 15
     planes = [bytes.maketrans(signs, z) for z in
               (b'0101010101100', b'0011001101001', b'0000111101111', b'0000000011111')]
     answer = [''] * total
     names = [['%d,%d ' % (r, c) for c in range(30)] for r in range(30)]
-    for columns, boards in widths.items():
+    for columns, (numbers, heights, texts) in widths.items():
         wide = int(columns)
-        w = max(5, wide + 1)              # five: the nine places round two digits two apart stay distinct
-        gap = b'\n' * (w - wide)
-        blank = b'!' + b'\n' * (wide - 1)
-        text = [b'\n' * (w + wide)]       # two blank rows: bits shifted past the end stay clear of the cells
-        for number, rows, at in boards:
-            text += lines[at:at + rows]
-            text.append(blank)
-        text = gap.join(text) + gap
+        w = wide + 1
+        if w < 5:                             # the nine places round two digits two apart must stay distinct
+            w = 5
+            texts = [x.replace(b'\n', b'\n' * (w - wide)) for x in texts]
+        # two blank rows first: bits shifted past the end stay clear of the cells
+        blank = b'!' + b'\n' * (w - 1)
+        text = b'\n' * 2 * w + blank.join(texts) + blank
+        ends_at = list(accumulate([x * w + w for x in heights], initial=2 * w))
+        del ends_at[0]
         size = len(text)
         full = (1 << size) - 1
         digit = d0, d1, d2, d3 = [int(text.translate(z), 2) for z in planes]
@@ -450,8 +453,8 @@ def solve(data):
         flags = may & (d1 ^ full)
         ends = other & d1 & (d0 ^ full)
         may, mine, *counts = one(w, may, flags, digit, full, 2)
+        live, w0, w1, w2, bad = wants(*counts, digit, full)
         for turn in range(2):
-            live, w0, w1, w2, bad = wants(*counts, digit, full)
             m, f, again = two(w, may ^ mine, live, w0, w1, w2, full, turn)
             if not m | f:
                 break
@@ -463,16 +466,15 @@ def solve(data):
         if bad:
             where = bin(bad | full + 1)[3:]
             p = where.find('1')
-            end = 2 * w
-            for number, rows, at in boards:
-                start = end
-                end += (rows + 1) * w
+            start = 2 * w
+            for number, end in zip(numbers, ends_at):
                 if p < end:
                     broken.append(number)
                     live &= ~((1 << size - start) - (1 << size - end))
                     p = where.find('1', end)
                     if p < 0:
                         break
+                start = end
         live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 2)
         out = 0
         for x, step in twins:             # from here on a twin that was left out counts as safe
@@ -480,7 +482,7 @@ def solve(data):
         may &= ~out
         m = f = 0
         if live:
-            m, f, more = left(w, boards, live, shared, private, w0, w1, w2, size)
+            m, f, more = left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size)
             broken += more
             mine |= m
             may &= ~f
@@ -494,11 +496,11 @@ def solve(data):
         pieces = {}
         tail = ['\n'] + [''] * (w - 1)
         labels = [''] * 2 * w
-        for number, rows, at in boards:
+        for rows in heights:
             labels += pieces.get(rows) or pieces.setdefault(rows, base[:rows * w] + tail)
         marks = bin(mine ^ flags | ends | full + 1).encode().translate(BITS)
         found = ''.join(compress(labels, marks[3:])).split('\n')
-        for (number, rows, at), line in zip(boards, found):
+        for number, line in zip(numbers, found):
             answer[number] = line
         for number in broken:
             answer[number] = 'IMPOSSIBLE'
