@@ -13,6 +13,7 @@ from itertools import compress
 SIZE = 12                     # cells in one table of fillings
 PRIVATE = 1 << SIZE           # a key: cells of the table + PRIVATE * private cells + WANT * wanted mines
 WANT = PRIVATE << 4
+ANY = WANT - PRIVATE           # a key with private cells
 WANTS = {'000': 0, '100': WANT, '010': 2 * WANT, '110': 3 * WANT, '001': 4 * WANT, '101': 5 * WANT,
          '011': 6 * WANT, '111': 7 * WANT}
 ALL = (1 << (1 << SIZE)) - 1  # every filling
@@ -20,7 +21,6 @@ ON = []                       # ON[i]: the fillings in which cell i is a mine
 for i in range(SIZE):
     step = 1 << i
     ON.append(ALL // ((1 << 2 * step) - 1) * (((1 << step) - 1) << step))
-ON += ON                      # places go round
 OFF = [ALL ^ x for x in ON]
 EXACT = {}                    # (cells, k): the fillings with exactly k mines among the cells
 
@@ -113,7 +113,7 @@ def wants(known, room, digit, full):
     return live, w0 & live, w1 & live, w2 & live, bad
 
 
-def two(w, cells, live, w0, w1, w2, full):
+def two(w, cells, live, w0, w1, w2, full, last):
     """Rule of two digits, one or two places apart in a row or a column. Returns new mines, new safe
     cells, and digits that repeat an earlier one."""
     mines = safes = again = 0
@@ -131,7 +131,8 @@ def two(w, cells, live, w0, w1, w2, full):
             e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (y ^ k ^ w2) | x2 & p2 | y & k) ^ full)
             g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g; y = w2 ^ q2
             o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (y ^ k ^ x2) | w2 & q2 | y & k) ^ full)
-            again |= (both & ((p0 | p1 | p2 | q0 | q1 | q2 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> d
+            if last:
+                again |= (both & ((p0 | p1 | p2 | q0 | q1 | q2 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> d
             if d == v:
                 m |= e << v | o >> 2 * v; f |= e >> 2 * v | o << v
             else:
@@ -294,14 +295,22 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
                 broken.append(number)
                 continue
         for fits, i, here, mine, keys in parts:
-            for q, on, off in zip(here, ON[i:], OFF[i:]):
-                if not fits & off:
-                    mines[q] = 49
-                elif not fits & on:
-                    safes[q] = 49
+            low = (fits & -fits).bit_length() - 1     # two fillings that fit: a cell in which
+            high = fits.bit_length() - 1              # they differ can be either
+            same = ~(low ^ high)
+            for q in here:
+                if same >> i & 1:
+                    if low >> i & 1:
+                        if not fits & OFF[i]:
+                            mines[q] = 49
+                    elif not fits & ON[i]:
+                        safes[q] = 49
+                i += 1
+                if i == SIZE:
+                    i = 0
             for q, key in zip(mine, keys):
-                private = key // PRIVATE & 15
-                if private:
+                if key & ANY:
+                    private = key // PRIVATE & 15
                     x = fits & NONE[key]
                     if x == fits:
                         known = safes
@@ -443,7 +452,7 @@ def solve(data):
         may, mine, *counts = one(w, may, flags, digit, full, 2)
         for turn in range(2):
             live, w0, w1, w2, bad = wants(*counts, digit, full)
-            m, f, again = two(w, may ^ mine, live, w0, w1, w2, full)
+            m, f, again = two(w, may ^ mine, live, w0, w1, w2, full, turn)
             if not m | f:
                 break
             mine |= m
@@ -482,11 +491,11 @@ def solve(data):
         base = []
         for row in names:
             base += row[:wide] + [''] * (w - wide)
+        pieces = {}
         tail = ['\n'] + [''] * (w - 1)
         labels = [''] * 2 * w
         for number, rows, at in boards:
-            labels += base[:rows * w]
-            labels += tail
+            labels += pieces.get(rows) or pieces.setdefault(rows, base[:rows * w] + tail)
         marks = bin(mine ^ flags | ends | full + 1).encode().translate(BITS)
         found = ''.join(compress(labels, marks[3:])).split('\n')
         for (number, rows, at), line in zip(boards, found):
