@@ -127,28 +127,33 @@ def wants(known, room, digit, full):
 
 def two(w, cells, live, w0, w1, w2, full, last):
     """Rule of two digits, one or two places apart in a row or a column. Returns new mines, new safe
-    cells, and digits that repeat an earlier one."""
+    cells, and digits that repeat an earlier one (looked for in the last round only)."""
     mines = safes = again = 0
     for v, h in (1, w), (w, 1):
-        a = cells << h; b = cells >> h; s = a ^ b; c = a & b | cells & s; s ^= cells
-        m = f = 0
-        x = s >> v; y = c >> v
-        near = v, x, y, 0, s << 2 * v, c << 2 * v, 0
-        g = x & s; t = y ^ c
-        p = x ^ s; q = t ^ g; r = y & c | t & g
-        far = 2 * v, p, q, r, p << 3 * v, q << 3 * v, r << 3 * v
-        for d, p0, p1, p2, q0, q1, q2 in near, far:
-            x0 = w0 << d; x1 = w1 << d; x2 = w2 << d; both = live & live << d
-            g = x0 & p0; t = x1 ^ p1; k = x1 & p1 | t & g; y = x2 ^ p2
-            e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (y ^ k ^ w2) | x2 & p2 | y & k) ^ full)
-            g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g; y = w2 ^ q2
-            o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (y ^ k ^ x2) | w2 & q2 | y & k) ^ full)
-            if last:
-                again |= (both & ((p0 | p1 | p2 | q0 | q1 | q2 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> d
-            if d == v:
-                m |= e << v | o >> 2 * v; f |= e >> 2 * v | o << v
-            else:
-                m |= e << v | e | o >> 2 * v | o >> 3 * v; f |= e >> 2 * v | e >> 3 * v | o << v | o
+        a = cells << h; b = cells >> h; s = a ^ b; c = a & b | cells & s; s ^= cells   # three across
+        # one apart: each digit has three cells of its own, p on this side and q on the other
+        p0 = s >> v; p1 = c >> v; q0 = s << 2 * v; q1 = c << 2 * v
+        x0 = w0 << v; x1 = w1 << v; x2 = w2 << v; both = live & live << v
+        g = x0 & p0; t = x1 ^ p1; k = x1 & p1 | t & g
+        e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (x2 ^ k ^ w2) | x2 & k) ^ full)
+        g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g
+        o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (w2 ^ k ^ x2) | w2 & k) ^ full)
+        if last:
+            again |= (both & ((p0 | p1 | q0 | q1 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> v
+        m = e << v | o >> 2 * v; f = e >> 2 * v | o << v
+        # two apart: six cells of its own
+        g = p0 & s; t = p1 ^ c
+        p0 ^= s; p2 = p1 & c | t & g; p1 = t ^ g
+        q0 = p0 << 3 * v; q1 = p1 << 3 * v; q2 = p2 << 3 * v
+        x0 <<= v; x1 <<= v; x2 <<= v; both = live & live << 2 * v
+        g = x0 & p0; t = x1 ^ p1; k = x1 & p1 | t & g; y = x2 ^ p2
+        e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (y ^ k ^ w2) | x2 & p2 | y & k) ^ full)
+        g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g; y = w2 ^ q2
+        o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (y ^ k ^ x2) | w2 & q2 | y & k) ^ full)
+        if last:
+            again |= (both & ((p0 | p1 | p2 | q0 | q1 | q2 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> 2 * v
+        g = e | o >> 3 * v; m |= g | g << v
+        g = o | e >> 3 * v; f |= g | g << v
         mines |= m | m << h | m >> h
         safes |= f | f << h | f >> h
     return mines & cells, safes & cells, again
