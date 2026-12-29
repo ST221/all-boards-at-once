@@ -181,20 +181,114 @@ def sweep(digits):
     return known, private
 
 
-def left(w, boards, live, shared, private, w0, w1, w2, size, turned):
-    """Settle what the rules left, board by board. Marks new mines (1) and safe cells (0) in two
-    texts; returns them and the boards that nothing fits."""
+def table(digits, cells, private, w, mark, text, want, mines, safes):
+    """One board: strike out the fillings that do not fit, digit by digit in reading order. The cells
+    take the SIZE places of the table in turn: when the places run out, cells that no later digit
+    touches give theirs back, and a second walk from the end tells what they can be.
+    Returns 1, or 0 when nothing fits, or -1 when too many cells are open at once."""
+    t0, t1, t2 = text
+    for q in private:
+        mark[q] = 4096
+    fits = ALL
+    parts = []
+    loose = []
+    held = []                    # (cell, place)
+    fresh = []                   # places given out in this part
+    free = list(range(SIZE))
+    todo = iter(cells)
+    c = next(todo, 1 << 30)
+    result = 1
+    for q in digits:
+        while c <= q + w + 1:
+            if not free:
+                gone = [z for z in held if z[0] + w + 1 < q]
+                if not gone:
+                    result = -1
+                    break
+                parts.append((fits, gone, fresh, loose))
+                held = [z for z in held if z[0] + w + 1 >= q]
+                for x, i in gone:
+                    fits = (fits | fits >> (1 << i)) & OFF[i]
+                    fits |= fits << (1 << i)
+                    free.append(i)
+                fresh = []
+                loose = []
+            i = free.pop()
+            mark[c] = 1 << i
+            held.append((c, i))
+            fresh.append(i)
+            c = next(todo, 1 << 30)
+        if result < 0:
+            break
+        key = (mark[q - w - 1] + mark[q - w] + mark[q - w + 1] + mark[q - 1] + mark[q + 1]
+               + mark[q + w - 1] + mark[q + w] + mark[q + w + 1])
+        n = want[t0[q] + t1[q] + t2[q]]
+        got = FIT.get((key, n))
+        if got is None:
+            got = 0
+            for k in range(max(0, n - (key >> 12)), n + 1):
+                got |= exact(key & 4095, k)
+            FIT[key, n] = got
+        fits &= got
+        if key > 4095:
+            loose.append((q, key, n))
+    if result > 0 and not fits:
+        result = 0
+    if result > 0:
+        parts.append((fits, held, fresh, loose))
+        after = ALL
+        for fits, gone, fresh, loose in reversed(parts):
+            fits &= after
+            for q, i in gone:
+                if not fits & OFF[i]:
+                    mines[q] = 49
+                elif not fits & ON[i]:
+                    safes[q] = 49
+            for q, key, n in loose:
+                k = n - (key >> 12)
+                if k >= 0 and not fits & ~exact(key & 4095, k):
+                    known = mines
+                elif not fits & ~exact(key & 4095, n):
+                    known = safes
+                else:
+                    continue
+                for a in (q - w - 1, q - w, q - w + 1, q - 1, q + 1, q + w - 1, q + w, q + w + 1):
+                    if mark[a] == 4096:
+                        known[a] = 49
+            after = fits
+            for i in fresh:
+                after = (after | after >> (1 << i)) & OFF[i]
+                after |= after << (1 << i)
+    for q in cells:
+        mark[q] = 0
+    for q in private:
+        mark[q] = 0
+    return result
+
+
+def every(text, start, end):
+    """Places of the ones in a stretch of a text."""
+    out = []
+    find = text.find
+    q = find('1', start, end)
+    while q >= 0:
+        out.append(q)
+        q = find('1', q + 1, end)
+    return out
+
+
+def left(w, boards, live, shared, private, w0, w1, w2, size):
+    """Settle what the rules left, board by board. Returns new mines and safe cells, and the boards
+    that nothing fits."""
     mines = bytearray(b'0') * size
     safes = bytearray(b'0') * size
     broken = []
     top = 1 << size
     dt = bin(live | top)[3:]; st = bin(shared | top)[3:]; pt = bin(private | top)[3:]
-    t0 = bin(w0 | top)[3:]; t1 = bin(w1 | top)[3:]; t2 = bin(w2 | top)[3:]
+    text = [bin(x | top)[3:] for x in (w0, w1, w2)]
     want = {'000': 0, '100': 1, '010': 2, '110': 3, '001': 4, '101': 5, '011': 6, '111': 7}
     mark = [0] * size
-    around = -w - 1, -w, 1 - w, -1, 1, w - 1, w, w + 1
-    find = dt.find
-    p = find('1')
+    p = dt.find('1')
     end = 2 * w
     for number, rows, line in boards:
         start = end
@@ -203,101 +297,54 @@ def left(w, boards, live, shared, private, w0, w1, w2, size, turned):
             continue
         if p < 0:
             break
-        digits = []
-        while -1 < p < end:
-            digits.append(p)
-            p = find('1', p + 1)
-        cells = []
-        q = st.find('1', start, end)
-        while q >= 0:
-            cells.append(q)
-            q = st.find('1', q + 1, end)
-        if len(cells) <= SIZE:
-            bit = 1
-            for q in cells:
-                mark[q] = bit
-                bit += bit
-            q = pt.find('1', start, end)
-            while q >= 0:
-                mark[q] = 4096
-                q = pt.find('1', q + 1, end)
-            fits = (1 << (1 << len(cells))) - 1
-            loose = []
-            for q in digits:
-                key = (mark[q - w - 1] + mark[q - w] + mark[q - w + 1] + mark[q - 1] + mark[q + 1]
-                       + mark[q + w - 1] + mark[q + w] + mark[q + w + 1])
-                n = want[t0[q] + t1[q] + t2[q]]
-                got = FIT.get((key, n))
-                if got is None:
-                    got = 0
-                    for k in range(max(0, n - (key >> 12)), n + 1):
-                        got |= exact(key & 4095, k)
-                    FIT[key, n] = got
-                fits &= got
-                if key > 4095:
-                    loose.append((q, key, n))
-            if not fits:
-                broken.append(number)
-            else:
-                for i, q in enumerate(cells):
-                    if not fits & OFF[i]:
-                        mines[q] = 49
-                    elif not fits & ON[i]:
-                        safes[q] = 49
-                for q, key, n in loose:
-                    k = n - (key >> 12)
-                    if k >= 0 and not fits & ~exact(key & 4095, k):
-                        for a in around:
-                            if mark[q + a] == 4096:
-                                mines[q + a] = 49
-                    elif not fits & ~exact(key & 4095, n):
-                        for a in around:
-                            if mark[q + a] == 4096:
-                                safes[q + a] = 49
-            for a in range(start, end):
-                mark[a] = 0
-            continue
-        # many cells: group by group
-        groups = []
-        for q in digits:
-            mine = {q + a for a in around if st[q + a] == '1'}
-            mates = [g for g in groups if g[0] & mine]
-            joined = (set(mine), [(q, mine)])
-            for g in mates:
-                joined[0].update(g[0])
-                joined[1].extend(g[1])
-                groups.remove(g)
-            groups.append(joined)
-        for cells, group in groups:
-            if not cells:
-                continue
-            ys = [q // w for q in cells]
-            xs = [q % w for q in cells]
-            if max(ys) - min(ys) > max(xs) - min(xs):
-                group.sort()
-            else:
-                group.sort(key=lambda g: (g[0] % w, g[0]))
-            work = []
-            for q, mine in group:
-                own = [q + a for a in around if pt[q + a] == '1']
-                work.append((mine, len(own), want[t0[q] + t1[q] + t2[q]], own))
-            got = sweep([z[:3] for z in work])
-            if got is None:
-                broken.append(number)
-                break
-            for q, x in got[0].items():
-                if x:
-                    mines[q] = 49
-                else:
-                    safes[q] = 49
-            for z, x in zip(work, got[1]):
-                if x is not None:
-                    for q in z[3]:
-                        if x:
-                            mines[q] = 49
-                        else:
-                            safes[q] = 49
+        digits = every(dt, p, end)
+        p = dt.find('1', end)
+        cells = every(st, start, end)
+        got = table(digits, cells, every(pt, start, end), w, mark, text, want, mines, safes)
+        if not got:
+            broken.append(number)
+        elif got < 0 and not groups(digits, w, st, pt, text, want, mines, safes):
+            broken.append(number)
     return int(mines, 2), int(safes, 2), broken
+
+
+def groups(digits, w, st, pt, text, want, mines, safes):
+    """The same for a board that is too wide for the table, one group at a time. False: nothing fits."""
+    t0, t1, t2 = text
+    around = -w - 1, -w, 1 - w, -1, 1, w - 1, w, w + 1
+    found = []
+    for q in digits:
+        mine = {q + a for a in around if st[q + a] == '1'}
+        mates = [g for g in found if g[0] & mine]
+        joined = (set(mine), [(q, mine)])
+        for g in mates:
+            joined[0].update(g[0])
+            joined[1].extend(g[1])
+            found.remove(g)
+        found.append(joined)
+    for cells, group in found:
+        if not cells:
+            continue
+        ys = [q // w for q in cells]
+        xs = [q % w for q in cells]
+        if max(ys) - min(ys) > max(xs) - min(xs):
+            group.sort()
+        else:
+            group.sort(key=lambda g: (g[0] % w, g[0]))
+        work = []
+        for q, mine in group:
+            own = [q + a for a in around if pt[q + a] == '1']
+            work.append((mine, len(own), want[t0[q] + t1[q] + t2[q]], own))
+        got = sweep([z[:3] for z in work])
+        if got is None:
+            return False
+        for q, x in got[0].items():
+            (mines if x else safes)[q] = 49
+        for z, x in zip(work, got[1]):
+            if x is not None:
+                for q in z[3]:
+                    (mines if x else safes)[q] = 49
+    return True
 
 
 def solve(data):
@@ -350,7 +397,7 @@ def solve(data):
                     live &= ~((1 << size - start) - (1 << size - end))
         live, shared, private = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 4)
         if live:
-            m, f, more = left(w, boards, live, shared, private, w0, w1, w2, size, 0)
+            m, f, more = left(w, boards, live, shared, private, w0, w1, w2, size)
             broken += more
             if m | f:
                 mine |= m
