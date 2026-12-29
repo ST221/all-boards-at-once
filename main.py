@@ -13,6 +13,8 @@ from itertools import compress
 SIZE = 12                     # cells in one table of fillings
 PRIVATE = 1 << SIZE           # a key: cells of the table + PRIVATE * private cells + WANT * wanted mines
 WANT = PRIVATE << 4
+WANTS = {'000': 0, '100': WANT, '010': 2 * WANT, '110': 3 * WANT, '001': 4 * WANT, '101': 5 * WANT,
+         '011': 6 * WANT, '111': 7 * WANT}
 ALL = (1 << (1 << SIZE)) - 1  # every filling
 ON = []                       # ON[i]: the fillings in which cell i is a mine
 for i in range(SIZE):
@@ -247,16 +249,9 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
     digits = every(bin(live | top)[3:])
     cells = every(bin(shared | top)[3:])
     mark = [0] * (size + w)
-    want = mark[:]
     for q in every(bin(private | top)[3:]):
         mark[q] = PRIVATE
-    for q in digits:
-        want[q] = WANT
-    for x in w1 | w2, w2 | w1 & w0, w2, w2 & (w0 | w1), w2 & w1, w2 & w1 & w0:
-        if not x:
-            break
-        for q in every(bin(x | top)[3:]):
-            want[q] += WANT
+    t0 = bin(w0 | top)[3:]; t1 = bin(w1 | top)[3:]; t2 = bin(w2 | top)[3:]
     digits.append(size + size)
     cells.append(size + size)
     j = c = 0
@@ -280,7 +275,7 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
         for q, bit in zip(here, bits):
             mark[q] = bit
         keys = [mark[q - a0] + mark[q - w] + mark[q - a2] + mark[q - 1] + mark[q + 1]
-                + mark[q + a2] + mark[q + w] + mark[q + a0] + want[q] for q in mine]
+                + mark[q + a2] + mark[q + w] + mark[q + a0] + WANTS[t0[q] + t1[q] + t2[q]] for q in mine]
         if c - c0 <= SIZE:
             fits = (1 << (1 << c - c0)) - 1
             for key in keys:
@@ -292,7 +287,7 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
         else:
             parts = table(mine, keys, here, w)
             if parts is None:
-                if not groups(mine, here, w, mark, want, mines, safes):
+                if not groups(mine, keys, here, w, mark, mines, safes):
                     broken.append(number)
                 continue
             if not parts:
@@ -369,10 +364,11 @@ def table(digits, keys, cells, w):
     return out
 
 
-def groups(digits, cells, w, mark, want, mines, safes):
+def groups(digits, keys, cells, w, mark, mines, safes):
     """The same for a board that is too wide for the table, one group at a time. 0: nothing fits."""
     around = -w - 1, -w, 1 - w, -1, 1, w - 1, w, w + 1
     cells = set(cells)
+    want = dict(zip(digits, keys))
     found = []
     for q in digits:
         mine = {q + a for a in around} & cells
@@ -444,7 +440,7 @@ def solve(data):
         may = other & d0
         flags = may & (d1 ^ full)
         ends = other & d1 & (d0 ^ full)
-        may, mine, *counts = one(w, may, flags, digit, full, 99)
+        may, mine, *counts = one(w, may, flags, digit, full, 2)
         for turn in range(2):
             live, w0, w1, w2, bad = wants(*counts, digit, full)
             m, f, again = two(w, may ^ mine, live, w0, w1, w2, full)
@@ -452,7 +448,7 @@ def solve(data):
                 break
             mine |= m
             may ^= f & ~m
-            may, mine, *counts = one(w, may, mine, digit, full, 99)
+            may, mine, *counts = one(w, may, mine, digit, full, 1)
             live, w0, w1, w2, bad = wants(*counts, digit, full)
         broken = []
         if bad:
@@ -468,7 +464,7 @@ def solve(data):
                     p = where.find('1', end)
                     if p < 0:
                         break
-        live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 4)
+        live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 2)
         out = 0
         for x, step in twins:             # from here on a twin that was left out counts as safe
             out |= x
