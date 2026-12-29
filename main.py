@@ -16,6 +16,7 @@ WANT = PRIVATE << 4
 ANY = WANT - PRIVATE           # a key with private cells
 WANTS = {'000': 0, '100': WANT, '010': 2 * WANT, '110': 3 * WANT, '001': 4 * WANT, '101': 5 * WANT,
          '011': 6 * WANT, '111': 7 * WANT}
+PLACES = [1 << i for i in range(SIZE)] * 80
 ALL = (1 << (1 << SIZE)) - 1  # every filling
 ON = []                       # ON[i]: the fillings in which cell i is a mine
 for i in range(SIZE):
@@ -193,53 +194,6 @@ def peel(w, cells, live, w0, w1, w2, full, turns):
         live &= keep | x | d
 
 
-def sweep(digits):
-    """A group with too many shared cells for one table. digits: (shared cells, private, want), in an
-    order that keeps few cells in hand. A state is what the begun digits still want.
-    Returns None when nothing fits, else ({cell: 1 mine, 0 safe}, [digits' private: 1, 0 or None])."""
-    first = {}
-    last = {}
-    for j, (cells, p, want) in enumerate(digits):
-        for c in cells:
-            first.setdefault(c, j)
-            last[c] = j
-    steps = []                # states: a frozenset of mines in hand
-    states = {frozenset()}
-    for j, (cells, p, want) in enumerate(digits):
-        for c in cells:
-            if first[c] == j:
-                states |= {s | {c} for s in states}
-        here = set(cells)
-        states = {s for s in states if want - p <= len(s & here) <= want}
-        steps.append(states)
-        gone = {c for c in cells if last[c] == j}
-        if gone:
-            states = {s - gone for s in states}
-    if not states:
-        return None
-    known = {}
-    private = [None] * len(digits)
-    after = None              # what fits from the right, over the cells in hand
-    for j in range(len(digits) - 1, -1, -1):
-        cells, p, want = digits[j]
-        here = set(cells)
-        gone = {c for c in cells if last[c] == j}
-        good = steps[j] if after is None else {s for s in steps[j] if s - gone in after}
-        for c in cells:
-            seen = {c in s for s in good}
-            if len(seen) == 1:
-                known[c] = 1 if True in seen else 0
-        if p:
-            seen = {want - len(s & here) for s in good}
-            if seen == {p}:
-                private[j] = 1
-            elif seen == {0}:
-                private[j] = 0
-        new = {c for c in cells if first[c] == j}
-        after = {s - new for s in good}
-    return known, private
-
-
 def every(text):
     """Places of the ones in a text."""
     out = []
@@ -269,7 +223,6 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
     j = c = 0
     p = digits[0]
     a0 = w + 1; a2 = w - 1
-    bits = [1 << i for i in range(SIZE)] * 80
     for number, end in zip(numbers, ends_at):
         if p >= end:
             continue
@@ -282,7 +235,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
         while cells[c] < end:
             c += 1
         here = cells[c0:c]
-        for q, bit in zip(here, bits):
+        for q, bit in zip(here, PLACES):
             mark[q] = bit
         keys = [mark[q - a0] + mark[q - w] + mark[q - a2] + mark[q - 1] + mark[q + 1]
                 + mark[q + a2] + mark[q + w] + mark[q + a0] + WANTS[t0[q] + t1[q] + t2[q]] for q in mine]
@@ -297,9 +250,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
         else:
             parts = table(mine, keys, here, w)
             if parts is None:
-                if not groups(mine, keys, here, w, mark, mines, safes):
-                    broken.append(number)
-                continue
+                parts = groups(mine, keys, here, w, mark, mines, safes)
             if not parts:
                 broken.append(number)
                 continue
@@ -383,43 +334,106 @@ def table(digits, keys, cells, w):
 
 
 def groups(digits, keys, cells, w, mark, mines, safes):
-    """The same for a board that is too wide for the table, one group at a time. 0: nothing fits."""
+    """The same for a board with too many cells open at once: group by group, a group that is wider
+    than high column by column. Returns the parts of all groups together, or an empty list when one of
+    them does not fit."""
     around = -w - 1, -w, 1 - w, -1, 1, w - 1, w, w + 1
     cells = set(cells)
-    want = dict(zip(digits, keys))
-    found = []
-    for q in digits:
-        mine = {q + a for a in around} & cells
-        mates = [g for g in found if g[0] & mine]
-        joined = (set(mine), [(q, mine)])
-        for g in mates:
-            joined[0].update(g[0])
-            joined[1].extend(g[1])
-            found.remove(g)
-        found.append(joined)
-    for cells, group in found:
-        if not cells:
-            continue
-        ys = [q // w for q in cells]
-        xs = [q % w for q in cells]
-        if max(ys) - min(ys) > max(xs) - min(xs):
-            group.sort()
+    todo = [(q, key // WANT * WANT, {q + a for a in around} & cells) for q, key in zip(digits, keys)]
+    parts = []
+    while todo:
+        have = set()
+        more = todo[0][2]
+        while more - have:
+            have |= more
+            more = set().union(*[z[2] for z in todo if z[2] & have])
+        group = [z for z in todo if z[2] <= have]
+        todo = [z for z in todo if not z[2] <= have]
+        columns = [q % w for q in have]
+        step = w
+        if columns and (max(have) - min(have)) // w < max(columns) - min(columns):
+            step = 32                 # places as if rows and columns had changed roles
+            top = min(have) // w - 1
+            group.sort(key=lambda z: (z[0] % w, z[0]))
+            back = {q % w * 32 + q // w - top: q for q in have}
+            back.update([(q % w * 32 + q // w - top, q) for q, want, near in group])
+            here = sorted([q % w * 32 + q // w - top for q in have])
+            for q, bit in zip(here, PLACES):
+                mark[back[q]] = bit
+            mine = [q % w * 32 + q // w - top for q, want, near in group]
         else:
-            group.sort(key=lambda g: (g[0] % w, g[0]))
-        work = []
-        for q, mine in group:
-            own = [q + a for a in around if mark[q + a] == PRIVATE]
-            work.append((mine, len(own), want[q] // WANT, own))
-        got = sweep([z[:3] for z in work])
+            here = sorted(have)
+            for q, bit in zip(here, PLACES):
+                mark[q] = bit
+            mine = [z[0] for z in group]
+        keys = [sum([mark[q + a] for a in around]) + want for q, want, near in group]
+        got = table(mine, keys, here, step)
+        if got and step != w:
+            got = [(fits, i, [back[q] for q in here], [back[q] for q in mine], keys)
+                   for fits, i, here, mine, keys in got]
         if got is None:
-            return 0
-        for q, x in got[0].items():
-            (mines if x else safes)[q] = 49
-        for z, x in zip(work, got[1]):
-            if x is not None:
-                for q in z[3]:
-                    (mines if x else safes)[q] = 49
-    return 1
+            if 'sweep' not in globals():
+                exec(SWEEP, globals())
+            got = sweep(group, around, w, mark, mines, safes)
+        elif not got:
+            return ()
+        else:
+            parts += got
+            continue
+        if not got:
+            return ()
+    return parts or [(1, 0, (), (), ())]
+
+
+# For the rare group that has more cells open at once than the table has places, whichever way it is
+# read. It stands here as text because most files do not need it: compiling costs time in every run.
+SWEEP = '''
+def sweep(group, around, w, mark, mines, safes):
+    """Digit by digit along the longer side of the group. A state holds, for the digits that share open
+    cells, which of those cells are mines. Marks what is known; returns False when nothing fits."""
+    cells = set().union(*[z[2] for z in group])
+    rows = [q // w for q in cells]
+    columns = [q % w for q in cells]
+    if max(rows) - min(rows) < max(columns) - min(columns):
+        group = sorted(group, key=lambda z: (z[0] % w, z[0]))
+    digits = [(near, [q + a for a in around if mark[q + a] == PRIVATE], want // WANT) for q, want, near in group]
+    first = {}
+    last = {}
+    for j, (near, own, want) in enumerate(digits):
+        for c in near:
+            first.setdefault(c, j)
+            last[c] = j
+    bit = {c: 1 << i for i, c in enumerate(sorted(cells, key=first.get))}
+    steps = []
+    states = {0}
+    for j, (near, own, want) in enumerate(digits):
+        for c in near:
+            if first[c] == j:
+                states |= {s | bit[c] for s in states}
+        here = sum([bit[c] for c in near])
+        states = {s for s in states if want - len(own) <= (s & here).bit_count() <= want}
+        gone = ~sum([bit[c] for c in near if last[c] == j])
+        steps.append((states, here, gone))
+        states = {s & gone for s in states}
+    if not states:
+        return False
+    for j in range(len(digits) - 1, -1, -1):
+        near, own, want = digits[j]
+        good, here, gone = steps[j]
+        good = {s for s in good if s & gone in states}
+        for c in near:
+            seen = {s & bit[c] for s in good}
+            if len(seen) == 1:
+                (safes if 0 in seen else mines)[c] = 49
+        if own:
+            seen = {want - (s & here).bit_count() for s in good}
+            if seen == {len(own)} or seen == {0}:
+                for c in own:
+                    (safes if 0 in seen else mines)[c] = 49
+        new = ~sum([bit[c] for c in near if first[c] == j])
+        states = {s & new for s in good}
+    return True
+'''
 
 
 BITS = bytes.maketrans(b'01', b'\0\1')
@@ -491,14 +505,13 @@ def solve(data):
         for x, step in twins:             # from here on a twin that was left out counts as safe
             out |= x
         may &= ~out
-        m = f = 0
         if live:
             m, f, more = left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size)
             broken += more
             mine |= m
             may &= ~f
-        if m | f | out:
-            may, mine, *counts = one(w, may, mine, digit, full, 99)
+        # to the end: the rule was cut short above, and digits that were taken out speak up again here
+        may, mine, *counts = one(w, may, mine, digit, full, 99)
         for x, step in twins:
             mine &= ~(x << step)
         base = []
