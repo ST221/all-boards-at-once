@@ -22,21 +22,27 @@ for i in range(SIZE):
     step = 1 << i
     ON.append(ALL // ((1 << 2 * step) - 1) * (((1 << step) - 1) << step))
 OFF = [ALL ^ x for x in ON]
-EXACT = {}                    # (cells, k): the fillings with exactly k mines among the cells
 
 
-def exact(cells, k):
-    """Fillings with exactly k mines among the cells of a mask."""
-    if k < 0 or k > cells.bit_count():
-        return 0
-    if not cells:
-        return ALL
-    got = EXACT.get((cells, k))
-    if got is None:
+class Exact(dict):
+    """The fillings with exactly k mines among some cells, by cells + PRIVATE * k; made when first
+    asked for, from the same with one cell less."""
+
+    def __missing__(self, key):
+        k, cells = divmod(key, PRIVATE)
+        if k > cells.bit_count():
+            return 0
         i = cells.bit_length() - 1
-        rest = cells ^ 1 << i
-        got = EXACT[cells, k] = exact(rest, k) & OFF[i] | exact(rest, k - 1) & ON[i]
-    return got
+        key ^= 1 << i
+        got = self[key] & OFF[i]
+        if k:
+            got |= self[key - PRIVATE] & ON[i]
+        self[key ^ 1 << i] = got
+        return got
+
+
+EXACT = Exact()
+EXACT[0] = ALL
 
 
 class Fit(dict):
@@ -46,9 +52,14 @@ class Fit(dict):
     def __missing__(self, key):
         cells = key % PRIVATE
         want = key // WANT
-        NONE[key] = got = exact(cells, want)
-        for k in range(max(0, want - key // PRIVATE % 16), want):
-            got |= exact(cells, k)
+        private = key // PRIVATE & 15
+        k = cells + want * PRIVATE
+        NONE[key] = got = EXACT[k]
+        while want and private:
+            want -= 1
+            private -= 1
+            k -= PRIVATE
+            got |= EXACT[k]
         self[key] = got
         return got
 
@@ -313,7 +324,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
                     if x == fits:
                         known = safes
                     elif not x and (private == 1 or key // WANT >= private and
-                                    not fits & ~exact(key % PRIVATE, key // WANT - private)):
+                                    not fits & ~EXACT[key % PRIVATE + (key // WANT - private) * PRIVATE]):
                         known = mines
                     else:
                         continue
