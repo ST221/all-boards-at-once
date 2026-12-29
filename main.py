@@ -8,9 +8,9 @@ get numbers 0, 1, 2, ...; a whole number with one bit for each way to fill them 
 still fit, and each digit strikes out the rest with one AND.
 """
 import os
-from itertools import accumulate, compress
+from itertools import accumulate, chain, compress
 
-SIZE = 12                     # cells in one table of fillings
+SIZE = 11                     # cells in one table of fillings
 PRIVATE = 1 << SIZE           # a key: cells of the table + PRIVATE * private cells + WANT * wanted mines
 WANT = PRIVATE << 4
 ANY = WANT - PRIVATE           # a key with private cells
@@ -23,6 +23,7 @@ for i in range(SIZE):
     step = 1 << i
     ON.append(ALL // ((1 << 2 * step) - 1) * (((1 << step) - 1) << step))
 OFF = [ALL ^ x for x in ON]
+BACK = [(1 << i, x) for i, x in enumerate(OFF)] * 80  # to give a place back: its step, the fillings without it
 
 
 class Exact(dict):
@@ -70,12 +71,14 @@ FIT = Fit()
 
 
 def count(x, w):
-    """For every place, how many of the nine places round it are in x: four bits."""
-    a = x << 1; b = x >> 1; s = a ^ b; c = a & b | x & s; s ^= x
-    u = s << w; v = s >> w; q = u ^ v; k = u & v | s & q; q ^= s
-    u = c << w; v = c >> w; z = u ^ v; y = u & v | c & z; z ^= c
-    e = z & k
-    return q, z ^ k, y ^ e, y & e
+    """For every place, how many of the nine places round it are in x: four bits. In long whole numbers
+    | and ^ take a third of the time of &. So here and below: a carry is a & b | x & (a ^ b) =
+    (a | b) ^ (x | a ^ b) ^ x, and a without b is (a | b) ^ b."""
+    a = x << 1; b = x >> 1; s = a ^ b; c = (a | b) ^ (x | s) ^ x; s ^= x
+    u = s << w; v = s >> w; q = u ^ v; k = (u | v) ^ (s | q) ^ s; q ^= s
+    u = c << w; v = c >> w; z = u ^ v; y = (u | v) ^ (c | z) ^ c; z ^= c
+    t = z ^ k; e = (z | k) ^ t; z = y ^ e
+    return q, t, z, (y | e) ^ z
 
 
 def spread(x, w):
@@ -109,20 +112,22 @@ def one(w, may, mine, digit, full, turns):
 def wants(known, room, digit, full):
     """Digits with open cells round them, the mines they still want, and the broken digits."""
     d0, d1, d2, d3 = digit
-    isdigit = (d3 & d2) ^ full
     a, b, c, d = known
     e, f, g, h = room
-    k = a & (d0 ^ full); w0 = a ^ d0             # digit - known mines
-    x = b ^ d1; w1 = x ^ k; k = (d1 ^ full) & (b | k) | b & k
-    x = c ^ d2; w2 = x ^ k; k = (d2 ^ full) & (c | k) | c & k
-    k = (d3 ^ full) & (d | k) | d & k
-    x = d0 & (e ^ full)                          # digit > cells that can be mines
-    x = d1 & (f ^ full) | x & (d1 | f ^ full)
-    x = d2 & (g ^ full) | x & (d2 | g ^ full)
-    x = d3 & (h ^ full) | x & (d3 | h ^ full)
-    bad = (k | x) & isdigit
-    live = (a ^ e | b ^ f | c ^ g | d ^ h) & (isdigit ^ bad)   # a broken digit must not speak to the next board
-    return live, w0 & live, w1 & live, w2 & live, bad
+    w0 = a ^ d0; k = (a | d0) ^ d0               # digit - known mines, and what is borrowed
+    s = b ^ k; w1 = s ^ d1; k = (b | k) ^ (s | d1) ^ w1
+    s = c ^ k; w2 = s ^ d2; k = (c | k) ^ (s | d2) ^ w2
+    s = d ^ k; k = (d | k) ^ (s | d3) ^ s ^ d3
+    x = (d0 | e) ^ e                             # the same for cells that can be mines - digit
+    s = d1 ^ x; x = (d1 | x) ^ (s | f) ^ s ^ f
+    s = d2 ^ x; x = (d2 | x) ^ (s | g) ^ s ^ g
+    s = d3 ^ x; x = (d3 | x) ^ (s | h) ^ s ^ h
+    other = d3 & d2                              # no digit there
+    bad = (k | x | other) ^ other
+    other |= bad                                 # a broken digit must not speak to the next board
+    live = (a ^ e | b ^ f | c ^ g | d ^ h | other) ^ other
+    other = live ^ full
+    return live, (w0 | other) ^ other, (w1 | other) ^ other, (w2 | other) ^ other, bad
 
 
 def two(w, cells, live, w0, w1, w2, full, last):
@@ -130,30 +135,35 @@ def two(w, cells, live, w0, w1, w2, full, last):
     cells, and digits that repeat an earlier one (looked for in the last round only)."""
     mines = safes = again = 0
     for v, h in (1, w), (w, 1):
-        a = cells << h; b = cells >> h; s = a ^ b; c = a & b | cells & s; s ^= cells   # three across
+        a = cells << h; b = cells >> h; s = a ^ b; c = (a | b) ^ (cells | s) ^ cells; s ^= cells   # three across
         # one apart: each digit has three cells of its own, p on this side and q on the other
         p0 = s >> v; p1 = c >> v; q0 = s << 2 * v; q1 = c << 2 * v
         x0 = w0 << v; x1 = w1 << v; x2 = w2 << v; both = live & live << v
-        g = x0 & p0; t = x1 ^ p1; k = x1 & p1 | t & g
-        e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (x2 ^ k ^ w2) | x2 & k) ^ full)
-        g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g
-        o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (w2 ^ k ^ x2) | w2 & k) ^ full)
+        # x + p against w: r is the sum's last bit, g and k are carries, y a carry out of the third bit
+        r = x0 ^ p0; g = (x0 | p0) ^ r; t = x1 ^ p1; k = (x1 | p1) ^ (g | t) ^ g; y = x2 ^ k
+        no = r ^ w0 | t ^ g ^ w1 | y ^ w2 | (x2 | k) ^ y
+        e1 = (both | no) ^ no
+        r = w0 ^ q0; g = (w0 | q0) ^ r; t = w1 ^ q1; k = (w1 | q1) ^ (g | t) ^ g; y = w2 ^ k
+        no = r ^ x0 | t ^ g ^ x1 | y ^ x2 | (w2 | k) ^ y
+        o1 = (both | no) ^ no
         if last:
-            again |= (both & ((p0 | p1 | q0 | q1 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> v
-        m = e << v | o >> 2 * v; f = e >> 2 * v | o << v
+            no = p0 | p1 | q0 | q1 | w0 ^ x0 | w1 ^ x1 | w2 ^ x2
+            again |= ((both | no) ^ no) >> v
         # two apart: six cells of its own
-        g = p0 & s; t = p1 ^ c
-        p0 ^= s; p2 = p1 & c | t & g; p1 = t ^ g
+        r = p0 ^ s; g = (p0 | s) ^ r; p0 = r; t = p1 ^ c; p2 = (p1 | c) ^ (g | t) ^ g; p1 = t ^ g
         q0 = p0 << 3 * v; q1 = p1 << 3 * v; q2 = p2 << 3 * v
         x0 <<= v; x1 <<= v; x2 <<= v; both = live & live << 2 * v
-        g = x0 & p0; t = x1 ^ p1; k = x1 & p1 | t & g; y = x2 ^ p2
-        e = both & (((x0 ^ p0 ^ w0) | (t ^ g ^ w1) | (y ^ k ^ w2) | x2 & p2 | y & k) ^ full)
-        g = w0 & q0; t = w1 ^ q1; k = w1 & q1 | t & g; y = w2 ^ q2
-        o = both & (((w0 ^ q0 ^ x0) | (t ^ g ^ x1) | (y ^ k ^ x2) | w2 & q2 | y & k) ^ full)
+        r = x0 ^ p0; g = (x0 | p0) ^ r; t = x1 ^ p1; k = (x1 | p1) ^ (g | t) ^ g; y = x2 ^ p2
+        no = r ^ w0 | t ^ g ^ w1 | y ^ k ^ w2 | (x2 | p2) ^ (k | y) ^ k
+        e = (both | no) ^ no
+        r = w0 ^ q0; g = (w0 | q0) ^ r; t = w1 ^ q1; k = (w1 | q1) ^ (g | t) ^ g; y = w2 ^ q2
+        no = r ^ x0 | t ^ g ^ x1 | y ^ k ^ x2 | (w2 | q2) ^ (k | y) ^ k
+        o = (both | no) ^ no
         if last:
-            again |= (both & ((p0 | p1 | p2 | q0 | q1 | q2 | (w0 ^ x0) | (w1 ^ x1) | (w2 ^ x2)) ^ full)) >> 2 * v
-        g = e | o >> 3 * v; m |= g | g << v
-        g = o | e >> 3 * v; f |= g | g << v
+            no = p0 | p1 | p2 | q0 | q1 | q2 | w0 ^ x0 | w1 ^ x1 | w2 ^ x2
+            again |= ((both | no) ^ no) >> 2 * v
+        g = e | o >> 3 * v; m = g | (g | e1) << v | o1 >> 2 * v
+        g = o | e >> 3 * v; f = g | (g | o1) << v | e1 >> 2 * v
         mines |= m | m << h | m >> h
         safes |= f | f << h | f >> h
     return mines & cells, safes & cells, again
@@ -181,21 +191,21 @@ def peel(w, cells, live, w0, w1, w2, full, turns):
     twins = (gone, 1), (down, w)
     cells &= (gone | down) ^ full
     while 1:
-        a = live << 1; b = live >> 1; o = a | b; t = a & b | live & o; o |= live
-        a = o << w; b = o >> w; t |= t << w | t >> w; v = a | b; t |= a & b | o & v
+        a = live << 1; b = live >> 1; o = a | b; t = o ^ (live | a ^ b) ^ live; o |= live
+        a = o << w; b = o >> w; t |= t << w | t >> w; v = a | b; t |= v ^ (o | a ^ b) ^ o
         shared = cells & t; private = cells & (v | o) ^ shared
         if not turns:
             return live, shared, private, twins
         turns -= 1
         a, b, c, d = count(private, w)
-        x = w0 & (a ^ full)
-        x = w1 & (b ^ full) | x & (w1 | b ^ full)
-        x = w2 & (c ^ full) | x & (w2 | c ^ full)
-        keep = x & (d ^ full)
+        x = (w0 | a) ^ a                          # want > private cells: borrows, as in wants()
+        s = w1 ^ x; x = (w1 | x) ^ (s | b) ^ s ^ b
+        s = w2 ^ x; x = (w2 | x) ^ (s | c) ^ s ^ c
+        keep = (x | d) ^ d
         a, b, c, d = count(shared, w)
-        x = a & (w0 ^ full)
-        x = b & (w1 ^ full) | x & (b | w1 ^ full)
-        x = c & (w2 ^ full) | x & (c | w2 ^ full)
+        x = (a | w0) ^ w0
+        s = b ^ x; x = (b | x) ^ (s | w1) ^ s ^ w1
+        s = c ^ x; x = (c | x) ^ (s | w2) ^ s ^ w2
         live &= keep | x | d
 
 
@@ -316,10 +326,9 @@ def table(digits, keys, cells, w):
             if new == old or new + SIZE < total and cells[new + SIZE] <= q + w + 1:
                 return None
             parts.append((fits, old, new, seen, j0, j))
-            for i in range(old, new):
-                i %= SIZE
-                fits = (fits | fits >> (1 << i)) & OFF[i]
-                fits |= fits << (1 << i)
+            for step, without in BACK[old:new]:
+                fits = (fits | fits >> step) & without
+                fits |= fits << step
             old = new
             seen = new + SIZE
             j0 = j
@@ -334,10 +343,9 @@ def table(digits, keys, cells, w):
         fits &= after
         after = fits
         if n:
-            for i in range(parts[n - 1][3], seen):
-                i %= SIZE
-                after = (after | after >> (1 << i)) & OFF[i]
-                after |= after << (1 << i)
+            for step, without in BACK[parts[n - 1][3]:seen]:
+                after = (after | after >> step) & without
+                after |= after << step
         out.append((fits, old % SIZE, cells[old:new], digits[j0:j1], keys[j0:j1]))
     return out
 
@@ -498,17 +506,19 @@ def solve(data):
             live, w0, w1, w2, bad = wants(*counts, digit, full)
         broken = []
         if bad:
+            gone = 0
             where = bin(bad | full + 1)[3:]
             p = where.find('1')
             start = 2 * w
             for number, end in zip(numbers, ends_at):
                 if p < end:
                     broken.append(number)
-                    live &= ~((1 << size - start) - (1 << size - end))
+                    gone |= (1 << end - start) - 1 << size - end
                     p = where.find('1', end)
                     if p < 0:
                         break
                 start = end
+            live &= ~gone
         live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 2)
         out = 0
         for x, step in twins:             # from here on a twin that was left out counts as safe
@@ -529,11 +539,11 @@ def solve(data):
             base.append('')
         pieces = {}
         tail = ['\n'] + [''] * (w - 1)
-        labels = [''] * 2 * w
+        labels = [[''] * 2 * w]
         for rows in heights:
-            labels += pieces.get(rows) or pieces.setdefault(rows, base[:rows * w] + tail)
+            labels.append(pieces.get(rows) or pieces.setdefault(rows, base[:rows * w] + tail))
         marks = bin(mine ^ flags | ends | full + 1).encode().translate(BITS)
-        found = ''.join(compress(labels, marks[3:])).split('\n')
+        found = ''.join(compress(chain.from_iterable(labels), marks[3:])).split('\n')
         for number, line in zip(numbers, found):
             answer[number] = line
         for number in broken:
