@@ -131,14 +131,32 @@ def two(w, cells, live, w0, w1, w2, full):
 
 
 def peel(w, cells, live, w0, w1, w2, full, turns):
-    """Take out digits with want <= private cells and shared cells <= want: any filling of the shared
-    cells can be made up for. Returns the digits left, the shared and the private cells."""
+    """Make the open boards small, all at once.
+
+    Twins: cells side by side with the same open digits round them, one of which wants a single mine
+    (looked for before any digit is taken out: that digit still needs both later). At
+    most one of the two is a mine, and it does not matter which: the right or lower one is left out,
+    as if it were safe. When the other then comes out a mine, that holds for neither.
+
+    Digits that say nothing: want <= private cells and shared cells <= want. Any filling of the shared
+    cells can be made up for, so the digit is taken out.
+
+    Returns the digits left, the shared cells, the private cells, and the twins left out: a list of
+    (cells left out, step to the cell that stands for them)."""
+    tall = live << w | live >> w | live; flat = live << 1 | live >> 1 | live
+    x = live & w0 & ((w1 | w2) ^ full)
+    x |= x << 1 | x >> 1; x |= x << w | x >> w
+    x &= cells
+    gone = (x & x << 1 & ((tall >> 1 | tall << 2) ^ full)) >> 1
+    down = (x & x << w & ((flat >> w | flat << 2 * w) ^ full)) >> w
+    twins = (gone, 1), (down, w)
+    cells &= (gone | down) ^ full
     while 1:
         a = live << 1; b = live >> 1; o = a | b; t = a & b | live & o; o |= live
         a = o << w; b = o >> w; t |= t << w | t >> w; v = a | b; t |= a & b | o & v
         shared = cells & t; private = cells & (v | o) ^ shared
         if not turns:
-            return live, shared, private
+            return live, shared, private, twins
         turns -= 1
         a, b, c, d = count(private, w)
         x = w0 & (a ^ full)
@@ -444,14 +462,21 @@ def solve(data):
                 if where.find('1', start, end) >= 0:
                     broken.append(number)
                     live &= ~((1 << size - start) - (1 << size - end))
-        live, shared, private = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 4)
+        live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 4)
+        out = 0
+        for x, step in twins:             # from here on a twin that was left out counts as safe
+            out |= x
+        may &= ~out
+        m = f = 0
         if live:
             m, f, more = left(w, boards, live, shared, private, w0, w1, w2, size)
             broken += more
-            if m | f:
-                mine |= m
-                may &= ~f
-                may, mine = one(w, may, mine, digit, full, 99)
+            mine |= m
+            may &= ~f
+        if m | f | out:
+            may, mine = one(w, may, mine, digit, full, 99)
+        for x, step in twins:
+            mine &= ~(x << step)
         base = [x for r in range(30) for x in ['%d,%d ' % (r, c) for c in range(wide)] + [''] * (w - wide)]
         tail = ['\n'] + [''] * (w - 1)
         labels = [''] * 2 * w
