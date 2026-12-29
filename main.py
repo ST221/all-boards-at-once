@@ -68,37 +68,43 @@ def spread(x, w):
 
 
 def one(w, may, mine, digit, full, turns):
-    """Rule of one digit, at most `turns` times. may: cells that can be mines; mine: cells that are."""
+    """Rule of one digit, at most `turns` times. may: cells that can be mines; mine: cells that are.
+    Each half runs again only when what it counts has changed. Also returns both counts."""
     d0, d1, d2, d3 = digit
-    while turns:
-        turns -= 1
-        before = may, mine
-        a, b, c, d = count(mine, w)
-        may ^= spread(((a ^ d0) | (b ^ d1) | (c ^ d2) | (d ^ d3)) ^ full, w) & (may ^ mine)
-        a, b, c, d = count(may, w)
-        mine |= spread(((a ^ d0) | (b ^ d1) | (c ^ d2) | (d ^ d3)) ^ full, w) & may
-        if before == (may, mine):
-            break
-    return may, mine
+    known = count(mine, w)
+    room = 0
+    while 1:
+        a, b, c, d = known
+        x = spread(((a ^ d0) | (b ^ d1) | (c ^ d2) | (d ^ d3)) ^ full, w) & (may ^ mine)
+        if x or not room:
+            may ^= x
+            room = a, b, c, d = count(may, w)
+            x = spread(((a ^ d0) | (b ^ d1) | (c ^ d2) | (d ^ d3)) ^ full, w) & (may ^ mine)
+            if x:
+                mine |= x
+                known = count(mine, w)
+                turns -= 1
+                if turns:
+                    continue
+        return may, mine, known, room
 
 
-def wants(w, may, mine, digit, full):
+def wants(known, room, digit, full):
     """Digits with open cells round them, the mines they still want, and the broken digits."""
     d0, d1, d2, d3 = digit
-    isdigit = (d3 & d0) ^ full
-    a, b, c, d = count(mine, w)
-    k = a & (d0 ^ full); w0 = a ^ d0
+    isdigit = (d3 & d2) ^ full
+    a, b, c, d = known
+    e, f, g, h = room
+    k = a & (d0 ^ full); w0 = a ^ d0             # digit - known mines
     x = b ^ d1; w1 = x ^ k; k = (d1 ^ full) & (b | k) | b & k
     x = c ^ d2; w2 = x ^ k; k = (d2 ^ full) & (c | k) | c & k
-    x = d ^ d3; w3 = x ^ k; k = (d3 ^ full) & (d | k) | d & k
-    a, b, c, d = count(may ^ mine, w)
-    live = a | b | c | d
-    x = w0 & (a ^ full)                          # wants more than there are open cells
-    x = w1 & (b ^ full) | x & (w1 | b ^ full)
-    x = w2 & (c ^ full) | x & (w2 | c ^ full)
-    x = w3 & (d ^ full) | x & (w3 | d ^ full)
+    k = (d3 ^ full) & (d | k) | d & k
+    x = d0 & (e ^ full)                          # digit > cells that can be mines
+    x = d1 & (f ^ full) | x & (d1 | f ^ full)
+    x = d2 & (g ^ full) | x & (d2 | g ^ full)
+    x = d3 & (h ^ full) | x & (d3 | h ^ full)
     bad = (k | x) & isdigit
-    live &= isdigit ^ bad       # a broken digit must not speak to the board above or below its own
+    live = (a ^ e | b ^ f | c ^ g | d ^ h) & (isdigit ^ bad)   # a broken digit must not speak to the next board
     return live, w0 & live, w1 & live, w2 & live, bad
 
 
@@ -425,10 +431,11 @@ def solve(data):
         at += 1
         widths.setdefault(columns, []).append((number, rows, at))
         at += rows
-    signs = b'012345678.F\n!'
-    planes = [bytes.maketrans(signs, z) for z in (b'0000000001100', b'0000000000100', b'0101010101111',
-              b'0011001101111', b'0000111101111', b'0000000011111', b'0000000000001')]
+    signs = b'012345678.F\n!'                    # digits as they are; the rest are codes from 12 to 15
+    planes = [bytes.maketrans(signs, z) for z in
+              (b'0101010101100', b'0011001101001', b'0000111101111', b'0000000011111')]
     answer = [''] * total
+    names = [['%d,%d ' % (r, c) for c in range(30)] for r in range(30)]
     for columns, boards in widths.items():
         wide = int(columns)
         w = max(5, wide + 1)              # five: the nine places round two digits two apart stay distinct
@@ -441,27 +448,35 @@ def solve(data):
         text = gap.join(text) + gap
         size = len(text)
         full = (1 << size) - 1
-        may, flags, *digit, ends = [int(text.translate(z), 2) for z in planes]
-        may, mine = one(w, may, flags, digit, full, 99)
+        digit = d0, d1, d2, d3 = [int(text.translate(z), 2) for z in planes]
+        other = d3 & d2
+        may = other & d0
+        flags = may & (d1 ^ full)
+        ends = other & d1 & (d0 ^ full)
+        may, mine, *counts = one(w, may, flags, digit, full, 99)
         for turn in range(2):
-            live, w0, w1, w2, bad = wants(w, may, mine, digit, full)
+            live, w0, w1, w2, bad = wants(*counts, digit, full)
             m, f, again = two(w, may ^ mine, live, w0, w1, w2, full)
             if not m | f:
                 break
             mine |= m
             may ^= f & ~m
-            may, mine = one(w, may, mine, digit, full, 99)
-            live, w0, w1, w2, bad = wants(w, may, mine, digit, full)
+            may, mine, *counts = one(w, may, mine, digit, full, 99)
+            live, w0, w1, w2, bad = wants(*counts, digit, full)
         broken = []
         if bad:
             where = bin(bad | full + 1)[3:]
+            p = where.find('1')
             end = 2 * w
             for number, rows, at in boards:
                 start = end
                 end += (rows + 1) * w
-                if where.find('1', start, end) >= 0:
+                if p < end:
                     broken.append(number)
                     live &= ~((1 << size - start) - (1 << size - end))
+                    p = where.find('1', end)
+                    if p < 0:
+                        break
         live, shared, private, twins = peel(w, may ^ mine, live & ~again, w0, w1, w2, full, 4)
         out = 0
         for x, step in twins:             # from here on a twin that was left out counts as safe
@@ -474,10 +489,12 @@ def solve(data):
             mine |= m
             may &= ~f
         if m | f | out:
-            may, mine = one(w, may, mine, digit, full, 99)
+            may, mine, *counts = one(w, may, mine, digit, full, 99)
         for x, step in twins:
             mine &= ~(x << step)
-        base = [x for r in range(30) for x in ['%d,%d ' % (r, c) for c in range(wide)] + [''] * (w - wide)]
+        base = []
+        for row in names:
+            base += row[:wide] + [''] * (w - wide)
         tail = ['\n'] + [''] * (w - 1)
         labels = [''] * 2 * w
         for number, rows, at in boards:
