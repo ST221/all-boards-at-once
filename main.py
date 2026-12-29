@@ -18,6 +18,7 @@ ON = []                       # ON[i]: the fillings in which cell i is a mine
 for i in range(SIZE):
     step = 1 << i
     ON.append(ALL // ((1 << 2 * step) - 1) * (((1 << step) - 1) << step))
+ON += ON                      # places go round
 OFF = [ALL ^ x for x in ON]
 EXACT = {}                    # (cells, k): the fillings with exactly k mines among the cells
 
@@ -37,18 +38,20 @@ def exact(cells, k):
 
 
 class Fit(dict):
-    """The fillings that one digit allows, by its key; worked out when first asked for."""
+    """The fillings that one digit allows, by its key; worked out when first asked for. NONE holds,
+    by the same key, those in which the shared cells alone meet the want: no private cell is a mine."""
 
     def __missing__(self, key):
         cells = key % PRIVATE
         want = key // WANT
-        got = 0
-        for k in range(max(0, want - key // PRIVATE % 16), want + 1):
+        NONE[key] = got = exact(cells, want)
+        for k in range(max(0, want - key // PRIVATE % 16), want):
             got |= exact(cells, k)
         self[key] = got
         return got
 
 
+NONE = {}
 FIT = Fit()
 
 
@@ -260,6 +263,7 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
     p = digits[0]
     a0 = w + 1; a2 = w - 1
     end = 2 * w
+    bits = [1 << i for i in range(SIZE)] * 80
     for number, rows, line in boards:
         end += (rows + 1) * w
         if p >= end:
@@ -268,114 +272,101 @@ def left(w, boards, live, shared, private, w0, w1, w2, size):
         while p < end:
             j += 1
             p = digits[j]
-        c0 = c
-        q = cells[c]
-        bit = 1
-        while q < end:
-            mark[q] = bit
-            bit += bit
-            c += 1
-            q = cells[c]
         mine = digits[j0:j]
-        if c - c0 > SIZE:
-            got = table(mine, cells[c0:c], w, mark, want, mines, safes)
-            if got < 0:
-                got = groups(mine, cells[c0:c], w, mark, want, mines, safes)
-            if not got:
-                broken.append(number)
-            continue
+        c0 = c
+        while cells[c] < end:
+            c += 1
+        here = cells[c0:c]
+        for q, bit in zip(here, bits):
+            mark[q] = bit
         keys = [mark[q - a0] + mark[q - w] + mark[q - a2] + mark[q - 1] + mark[q + 1]
                 + mark[q + a2] + mark[q + w] + mark[q + a0] + want[q] for q in mine]
-        fits = (1 << bit) - 1
-        for key in keys:
-            fits &= FIT[key]
-        if not fits:
-            broken.append(number)
-            continue
-        for q, on, off in zip(cells[c0:c], ON, OFF):
-            if not fits & off:
-                mines[q] = 49
-            elif not fits & on:
-                safes[q] = 49
-        for q, key in zip(mine, keys):
-            if key % WANT >= PRIVATE:
-                loose(q, key, fits, w, mark, mines, safes)
+        if c - c0 <= SIZE:
+            fits = (1 << (1 << c - c0)) - 1
+            for key in keys:
+                fits &= FIT[key]
+            if not fits:
+                broken.append(number)
+                continue
+            parts = (fits, 0, here, mine, keys),
+        else:
+            parts = table(mine, keys, here, w)
+            if parts is None:
+                if not groups(mine, here, w, mark, want, mines, safes):
+                    broken.append(number)
+                continue
+            if not parts:
+                broken.append(number)
+                continue
+        for fits, i, here, mine, keys in parts:
+            for q, on, off in zip(here, ON[i:], OFF[i:]):
+                if not fits & off:
+                    mines[q] = 49
+                elif not fits & on:
+                    safes[q] = 49
+            for q, key in zip(mine, keys):
+                private = key // PRIVATE & 15
+                if private:
+                    x = fits & NONE[key]
+                    if x == fits:
+                        known = safes
+                    elif not x and (private == 1 or key // WANT >= private and
+                                    not fits & ~exact(key % PRIVATE, key // WANT - private)):
+                        known = mines
+                    else:
+                        continue
+                    for a in q - a0, q - w, q - a2, q - 1, q + 1, q + a2, q + w, q + a0:
+                        if mark[a] == PRIVATE:
+                            known[a] = 49
     return int(mines, 2), int(safes, 2), broken
 
 
-def loose(q, key, fits, w, mark, mines, safes):
-    """The private cells of a digit: all mines, or all safe, or neither."""
-    k = key // WANT
-    out = fits ^ ALL
-    if exact(key % PRIVATE, k - key // PRIVATE % 16) | out == ALL:
-        known = mines
-    elif exact(key % PRIVATE, k) | out == ALL:
-        known = safes
-    else:
-        return
-    for a in q - w - 1, q - w, q - w + 1, q - 1, q + 1, q + w - 1, q + w, q + w + 1:
-        if mark[a] == PRIVATE:
-            known[a] = 49
-
-
-def table(digits, cells, w, mark, want, mines, safes):
-    """A board with more cells than the table has places. Digits go in reading order and cells take
-    places in turn; when the places run out, cells that no later digit touches give theirs back, and
-    a second walk from the end tells what they can be.
-    Returns 1, or 0 when nothing fits, or -1 when too many cells are open at once."""
+def table(digits, keys, cells, w):
+    """A board with more shared cells than the table has places. Cells stand in reading order and take
+    the places in turn, so cell i + SIZE needs the place of cell i. Digits go in reading order too:
+    before the first digit that touches a cell without a place, the cells that no later digit touches
+    give theirs back. A second walk, from the end, tells what the later digits leave.
+    Returns [(fillings, place of the first cell, cells, digits, keys)] with every cell and digit once,
+    the list empty when nothing fits, or None when the places do not suffice."""
     fits = ALL
     parts = []
-    keys = []
-    held = []                    # (cell, place)
-    fresh = []                   # places given out in this part
-    free = list(range(SIZE))[::-1]
-    for q in cells:
-        mark[q] = 0
-    todo = iter(cells)
-    c = next(todo)
-    for q in digits:
-        while c <= q + w + 1:
-            if not free:
-                gone = [z for z in held if z[0] + w + 1 < q]
-                if not gone:
-                    return -1
-                parts.append((fits, gone, fresh, keys))
-                held = [z for z in held if z[0] + w + 1 >= q]
-                for x, i in gone:
-                    fits = (fits | fits >> (1 << i)) & OFF[i]
-                    fits |= fits << (1 << i)
-                    free.append(i)
-                free.sort(reverse=True)
-                fresh = []
-                keys = []
-            i = free.pop()
-            mark[c] = 1 << i
-            held.append((c, i))
-            fresh.append(i)
-            c = next(todo, 1 << 30)
-        key = (mark[q - w - 1] + mark[q - w] + mark[q - w + 1] + mark[q - 1] + mark[q + 1]
-               + mark[q + w - 1] + mark[q + w] + mark[q + w + 1] + want[q])
-        fits &= FIT[key]
-        if key % WANT >= PRIVATE:
-            keys.append((q, key))
+    total = len(cells)
+    ends = [c + w + 1 for c in cells]
+    old = 0                      # cells whose place was given back
+    seen = SIZE                  # cells that have or had a place
+    j0 = 0
+    for j, q in enumerate(digits):
+        if seen < total and cells[seen] <= q + w + 1:
+            new = old
+            while ends[new] < q:
+                new += 1
+            if new == old or new + SIZE < total and cells[new + SIZE] <= q + w + 1:
+                return None
+            parts.append((fits, old, new, seen, j0, j))
+            for i in range(old, new):
+                i %= SIZE
+                fits = (fits | fits >> (1 << i)) & OFF[i]
+                fits |= fits << (1 << i)
+            old = new
+            seen = new + SIZE
+            j0 = j
+        fits &= FIT[keys[j]]
     if not fits:
-        return 0
-    parts.append((fits, held, fresh, keys))
+        return ()
+    parts.append((fits, old, total, total, j0, len(digits)))
     after = ALL
-    for fits, gone, fresh, keys in reversed(parts):
+    out = []
+    for n in range(len(parts) - 1, -1, -1):
+        fits, old, new, seen, j0, j1 = parts[n]
         fits &= after
-        for q, i in gone:
-            if not fits & OFF[i]:
-                mines[q] = 49
-            elif not fits & ON[i]:
-                safes[q] = 49
-        for q, key in keys:
-            loose(q, key, fits, w, mark, mines, safes)
         after = fits
-        for i in fresh:
-            after = (after | after >> (1 << i)) & OFF[i]
-            after |= after << (1 << i)
-    return 1
+        if n:
+            for i in range(parts[n - 1][3], seen):
+                i %= SIZE
+                after = (after | after >> (1 << i)) & OFF[i]
+                after |= after << (1 << i)
+        out.append((fits, old % SIZE, cells[old:new], digits[j0:j1], keys[j0:j1]))
+    return out
 
 
 def groups(digits, cells, w, mark, want, mines, safes):
