@@ -262,17 +262,21 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
         for fits, i, here, mine, keys in parts:
             low = (fits & -fits).bit_length() - 1     # two fillings that fit: a cell in which
             high = fits.bit_length() - 1              # they differ can be either
-            same = ~(low ^ high)
-            for q in here:
-                if same >> i & 1:
-                    if low >> i & 1:
-                        if not fits & OFF[i]:
-                            mines[q] = 49
-                    elif not fits & ON[i]:
-                        safes[q] = 49
-                i += 1
-                if i == SIZE:
-                    i = 0
+            same = (low ^ high ^ PRIVATE - 1) & (PRIVATE - 1 if i else (1 << len(here)) - 1)
+            while same:
+                k = same.bit_length() - 1
+                same ^= 1 << k
+                if low >> k & 1:
+                    if fits & OFF[k]:
+                        continue
+                    known = mines
+                elif fits & ON[k]:
+                    continue
+                else:
+                    known = safes
+                k = (k - i) % SIZE
+                if k < len(here):
+                    known[here[k]] = 49
             for q, key in zip(mine, keys):
                 if key & ANY:
                     private = key // PRIVATE & 15
@@ -442,34 +446,34 @@ def sweep(group, around, w, mark, mines, safes):
 
 
 BITS = bytes.maketrans(b'01', b'\0\1')
+LINE = [5, 5, 5, 5] + list(range(5, 12)) + [x | 1 for x in range(12, 32)]
 
 
 def solve(data):
     at = data.index(b'\n') + 1
     total = int(data[:at])
-    widths = {}                               # columns: (board numbers, rows, texts)
+    # Boards of like width go together: (board numbers, rows, texts) by the length of a line, blanks
+    # at its end included. At least five: the nine places round two digits two apart stay distinct.
+    widths = {}
     for number in range(total):
         end = data.index(b'\n', at) + 1
         rows, columns = data[at:end].split()
         rows = int(rows)
-        at = end + rows * (int(columns) + 1)
-        if columns not in widths:
-            widths[columns] = [], [], []
-        numbers, heights, texts = widths[columns]
+        columns = int(columns)
+        at = end + rows * (columns + 1)
+        w = LINE[columns]
+        if w not in widths:
+            widths[w] = [], [], []
+        numbers, heights, texts = widths[w]
         numbers.append(number)
         heights.append(rows)
-        texts.append(data[end:at])
+        texts.append(data[end:at] if w == columns + 1 else data[end:at].replace(b'\n', b'\n' * (w - columns)))
     signs = b'012345678.F\n!'                    # digits as they are; the rest are codes from 12 to 15
     planes = [bytes.maketrans(signs, z) for z in
               (b'0101010101100', b'0011001101001', b'0000111101111', b'0000000011111')]
     answer = [''] * total
     names = [['%d,%d ' % (r, c) for c in range(30)] for r in range(30)]
-    for columns, (numbers, heights, texts) in widths.items():
-        wide = int(columns)
-        w = wide + 1
-        if w < 5:                             # the nine places round two digits two apart must stay distinct
-            w = 5
-            texts = [x.replace(b'\n', b'\n' * (w - wide)) for x in texts]
+    for w, (numbers, heights, texts) in widths.items():
         # two blank rows first: bits shifted past the end stay clear of the cells
         blank = b'!' + b'\n' * (w - 1)
         text = b'\n' * 2 * w + blank.join(texts) + blank
@@ -521,7 +525,8 @@ def solve(data):
             mine &= ~(x << step)
         base = []
         for row in names:
-            base += row[:wide] + [''] * (w - wide)
+            base += row[:w - 1]
+            base.append('')
         pieces = {}
         tail = ['\n'] + [''] * (w - 1)
         labels = [''] * 2 * w
