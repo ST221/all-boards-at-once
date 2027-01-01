@@ -216,6 +216,17 @@ def all_mines(key, private):
     return ways[k] if k < len(ways) else 0
 
 
+SWAP = []
+
+
+def flip(x):
+    """Every eight bytes of x are a square of 8 x 8 bits; turns all of them over its diagonal."""
+    a, b, c = SWAP
+    t = (x ^ x >> 7) & a; x ^= t ^ t << 7
+    t = (x ^ x >> 14) & b; x ^= t ^ t << 14
+    t = (x ^ x >> 28) & c; return x ^ t ^ t << 28
+
+
 def every(text):
     """Places of the ones in a text."""
     out = []
@@ -470,11 +481,12 @@ def solve(data):
     # Boards of like width go together: (board numbers, rows, texts) by the length of a line, blanks
     # at its end included. At least five: the nine places round two digits two apart stay distinct.
     widths = {}
+    sizes = {b'%d' % i: i for i in range(1, 31)}
     for number in range(total):
         end = data.index(b'\n', at) + 1
         rows, columns = data[at:end].split()
-        rows = int(rows)
-        columns = int(columns)
+        rows = sizes[rows]
+        columns = sizes[columns]
         at = end + rows * (columns + 1)
         w = LINE[columns]
         if w not in widths:
@@ -484,8 +496,10 @@ def solve(data):
         heights.append(rows)
         texts.append(data[end:at] if w == columns + 1 else data[end:at].replace(b'\n', b'\n' * (w - columns)))
     signs = b'012345678.F\n!'                    # digits as they are; the rest are codes from 12 to 15
-    planes = [bytes.maketrans(signs, z) for z in
-              (b'0101010101100', b'0011001101001', b'0000111101111', b'0000000011111')]
+    codes = bytes.maketrans(signs, bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 13, 12, 14]))
+    whole = int.from_bytes
+    size = max([sum(map(len, z[2])) + w * (len(z[2]) + 2) for w, z in widths.items()]) // 8 + 1
+    SWAP[:] = whole(b'\0\xaa' * 4 * size), whole(b'\0\0\xcc\xcc' * 2 * size), whole(b'\0\0\0\0\xf0\xf0\xf0\xf0' * size)
     answer = [''] * total
     names = [['%d,%d ' % (r, c) for c in range(30)] for r in range(30)]
     for w, (numbers, heights, texts) in widths.items():
@@ -496,7 +510,10 @@ def solve(data):
         del ends_at[0]
         size = len(text)
         full = (1 << size) - 1
-        digit = d0, d1, d2, d3 = [int(text.translate(z), 2) for z in planes]
+        # eight codes are a square of 8 x 8 bits; turned over, each of its bytes is eight places of one plane
+        x = whole(text.translate(codes))
+        x = flip(x).to_bytes((size + 7) // 8 * 8)
+        digit = d0, d1, d2, d3 = [whole(x[k::8]) for k in (7, 6, 5, 4)]
         other = d3 & d2
         may = other & d0
         flags = may & (d1 ^ full)
