@@ -10,7 +10,7 @@ still fit, and each digit strikes out the rest with one AND.
 import os
 from itertools import accumulate, chain, compress
 
-SIZE = 11                     # cells in one table of fillings
+SIZE = 10                     # cells in one table of fillings: with 11 the tables need more than twice the memory
 PRIVATE = 1 << SIZE           # a key: cells of the table + PRIVATE * private cells + WANT * wanted mines
 WANT = PRIVATE << 4
 ANY = WANT - PRIVATE           # a key with private cells
@@ -241,29 +241,40 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
     square = bytearray(8 * n)
     for i, x in enumerate((shared, live, p2, p1, p0, w2, w1, w0)):
         square[i::8] = x.to_bytes(n)
-    code = flip(int.from_bytes(square)).to_bytes(8 * n)[8 * n - size:]
+    code = int.from_bytes(square)
+    del square
+    code = flip(code).to_bytes(8 * n)[8 * n - size:]
     digit = (code.translate(DIGITS) + b'1').find       # a one behind the last board ends both searches
     cell = (code.translate(SHARED) + b'1').find
-    mark = [0] * (size + w)
+    # The marks of one board only, so that the list stays short: its places count from two rows above the board.
+    mark = [0] * (34 * w)
+    here = ()
+    above = 0
     p = digit(b'1')
     c = cell(b'1')
     a0 = w + 1; a2 = w - 1
     for number, end in zip(numbers, ends_at):
+        top = above
+        above = end - 2 * w
         if p >= end:
             continue
+        for q in here:
+            mark[q] = 0
         mine = []
+        says = []
         while p < end:
-            mine.append(p)
+            mine.append(p - top)
+            says.append(SAYS[code[p]])
             p = digit(b'1', p + 1)
         here = []
         for bit in PLACES:
             if c >= end:
                 break
-            mark[c] = bit
-            here.append(c)
+            mark[c - top] = bit
+            here.append(c - top)
             c = cell(b'1', c + 1)
         keys = [mark[q - a0] + mark[q - w] + mark[q - a2] + mark[q - 1] + mark[q + 1]
-                + mark[q + a2] + mark[q + w] + mark[q + a0] + SAYS[code[q]] for q in mine]
+                + mark[q + a2] + mark[q + w] + mark[q + a0] + x for q, x in zip(mine, says)]
         if len(here) <= SIZE:
             fits = (1 << (1 << len(here))) - 1
             for key in keys:
@@ -275,19 +286,19 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
         else:
             parts = table(mine, keys, here, w)
             if parts is None:
-                says = [SAYS[code[q]] for q in mine]     # afresh: places that fell together may have carried
+                # from says and not from keys: in those, places that fell together may have carried
                 parts = turned(mine, says, here, w, mark)
                 if parts is None:
                     if 'groups' not in globals():
                         exec(RARE, globals())
-                    parts = groups(mine, says, here, w, mark, mines, safes)
+                    parts = groups(mine, says, here, w, mark, mines, safes, top)
             if not parts:
                 broken.append(number)
                 continue
-        for fits, i, here, mine, keys in parts:
+        for fits, i, cells, mine, keys in parts:      # here stays as it is: its marks are still to be wiped
             low = (fits & -fits).bit_length() - 1     # two fillings that fit: a cell in which
             high = fits.bit_length() - 1              # they differ can be either
-            same = (1 << len(here)) - 1 << i
+            same = (1 << len(cells)) - 1 << i
             same = (same | same >> SIZE) & (low ^ high ^ PRIVATE - 1)
             while same:
                 k = same.bit_length() - 1
@@ -300,7 +311,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
                     continue
                 else:
                     known = safes
-                known[here[(k - i) % SIZE]] = 49
+                known[top + cells[(k - i) % SIZE]] = 49
             for q, key in zip(mine, keys):
                 if key & ANY:
                     own = key // PRIVATE & 15
@@ -312,7 +323,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
                         known = mines
                     else:
                         continue
-                    known[q] = 49             # for its private cells
+                    known[top + q] = 49       # for its private cells
     mines = int(mines, 2)
     safes = int(safes, 2)
     return (mines & shared | spread(mines & live, w) & private, safes & shared | spread(safes & live, w) & private,
@@ -388,10 +399,10 @@ def turned(digits, keys, cells, w, mark):
 # For the rare group that has more cells open at once than the table has places, whichever way it is
 # read. It stands here as text because most files do not need it: compiling costs time in every run.
 RARE = '''
-def groups(digits, keys, cells, w, mark, mines, safes):
+def groups(digits, keys, cells, w, mark, mines, safes, top):
     """The same for a board with too many cells open at once: group by group, a group that is wider
     than high column by column. Returns the parts of all groups together, or an empty list when one of
-    them does not fit."""
+    them does not fit. top: where place 0 of the board stands in mines and safes."""
     around = -w - 1, -w, 1 - w, -1, 1, w - 1, w, w + 1
     cells = set(cells)
     todo = [(q, key, {q + a for a in around} & cells) for q, key in zip(digits, keys)]
@@ -416,7 +427,7 @@ def groups(digits, keys, cells, w, mark, mines, safes):
             keys = [sum([mark[q + a] for a in around]) + want for q, want in zip(mine, keys)]
             got = table(mine, keys, here, w)
         if got is None:
-            got = sweep(group, around, w, mark, mines, safes)
+            got = sweep(group, w, mines, safes, top)
         elif not got:
             return ()
         else:
@@ -426,8 +437,7 @@ def groups(digits, keys, cells, w, mark, mines, safes):
             return ()
     return parts or [(1, 0, (), (), ())]
 
-
-def sweep(group, around, w, mark, mines, safes):
+def sweep(group, w, mines, safes, top):
     """Digit by digit along the longer side of the group. A state holds, for the digits that share open
     cells, which of those cells are mines. Marks what is known; returns False when nothing fits."""
     cells = set().union(*[z[2] for z in group])
@@ -463,11 +473,11 @@ def sweep(group, around, w, mark, mines, safes):
         for c in near:
             seen = {s & bit[c] for s in good}
             if len(seen) == 1:
-                (safes if 0 in seen else mines)[c] = 49
+                (safes if 0 in seen else mines)[top + c] = 49
         if own:
             seen = {want - (s & here).bit_count() for s in good}
             if seen == {own} or seen == {0}:
-                (safes if 0 in seen else mines)[group[j][0]] = 49
+                (safes if 0 in seen else mines)[top + group[j][0]] = 49
         new = ~sum([bit[c] for c in near if first[c] == j])
         states = {s & new for s in good}
     return True
