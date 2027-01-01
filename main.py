@@ -488,11 +488,13 @@ BITS = bytes.maketrans(b'01', b'\0\1')
 LINE = [5, 5, 5, 5] + list(range(5, 12)) + [x | 1 for x in range(12, 32)]
 
 
-def solve(data):
+def solve(hand):
+    """hand: a list with the text of the file, taken out of it, so that solve() can drop it."""
+    data = hand.pop()
     at = data.index(b'\n') + 1
     total = int(data[:at])
-    # Boards of like width go together: (board numbers, rows, texts) by the length of a line, blanks
-    # at its end included. At least five: the nine places round two digits two apart stay distinct.
+    # Boards of like width go together: (board numbers, rows, starts, lengths of a line with its end) by the length
+    # of a line, blanks at its end included. At least five: the nine places round two digits two apart stay distinct.
     widths = {}
     sizes = {b'%d' % i: i for i in range(1, 31)}
     for number in range(total):
@@ -503,30 +505,35 @@ def solve(data):
         at = end + rows * (columns + 1)
         w = LINE[columns]
         if w not in widths:
-            widths[w] = [], [], []
-        numbers, heights, texts = widths[w]
+            widths[w] = [], [], [], []
+        numbers, heights, starts, lengths = widths[w]
         numbers.append(number)
         heights.append(rows)
-        texts.append(data[end:at] if w == columns + 1 else data[end:at].replace(b'\n', b'\n' * (w - columns)))
+        starts.append(end)
+        lengths.append(columns + 1)
     signs = b'012345678.F\n!'                    # digits as they are; the rest are codes from 12 to 15
     codes = bytes.maketrans(signs, bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 13, 12, 14]))
     whole = int.from_bytes
-    size = max([sum(map(len, z[2])) + w * (len(z[2]) + 2) for w, z in widths.items()]) // 8 + 1
+    size = max([w * (sum(z[1]) + len(z[1]) + 2) for w, z in widths.items()]) // 8 + 1
     SWAP[:] = whole(b'\0\xaa' * 4 * size), whole(b'\0\0\xcc\xcc' * 2 * size), whole(b'\0\0\0\0\xf0\xf0\xf0\xf0' * size)
     answer = [''] * total
     names = [['%d,%d ' % (r, c) for c in range(30)] for r in range(30)]
-    for w, (numbers, heights, texts) in widths.items():
+    # the largest group first: the others find room in the memory that it leaves
+    for w in sorted(widths, key=lambda w: -w * sum(widths[w][1])):
+        numbers, heights, starts, lengths = widths.pop(w)
         # two blank rows first: bits shifted past the end stay clear of the cells
         blank = b'!' + b'\n' * (w - 1)
-        text = b'\n' * 2 * w + blank.join(texts) + blank
+        text = b'\n' * 2 * w + blank.join([
+            data[p:p + rows * k] if k == w else data[p:p + rows * k].replace(b'\n', b'\n' * (w - k + 1))
+            for p, rows, k in zip(starts, heights, lengths)]) + blank
         ends_at = list(accumulate([x * w + w for x in heights], initial=2 * w))
         del ends_at[0]
         size = len(text)
         full = (1 << size) - 1
         # eight codes are a square of 8 x 8 bits; turned over, each of its bytes is eight places of one plane
-        x = whole(text.translate(codes))
-        x = flip(x).to_bytes((size + 7) // 8 * 8)
-        digit = d0, d1, d2, d3 = [whole(x[k::8]) for k in (7, 6, 5, 4)]
+        text = flip(whole(text.translate(codes))).to_bytes((size + 7) // 8 * 8)
+        digit = d0, d1, d2, d3 = [whole(text[k::8]) for k in (7, 6, 5, 4)]
+        del text
         other = d3 & d2
         may = other & d0
         flags = may & (d1 ^ full)
@@ -585,19 +592,20 @@ def solve(data):
             answer[number] = line
         for number in broken:
             answer[number] = 'IMPOSSIBLE'
-    return '\n'.join(answer) + '\n'
+    del data                       # the answer finds room where it was
+    answer.append('')
+    return '\n'.join(answer)
 
 
 def main():
-    bytes(1 << 24)     # made and dropped: the allocator learns from it to keep freed memory for reuse
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     for name in os.listdir(source):
         if name.endswith('.in'):
             with open(os.path.join(source, name), 'rb') as f:
-                data = f.read()
+                hand = [f.read()]
             with open(os.path.join(target, name[:-3] + '.out'), 'wb') as f:
-                f.write(solve(data).encode())
+                f.write(solve(hand).encode())
 
 
 if __name__ == '__main__':
