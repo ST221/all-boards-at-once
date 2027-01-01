@@ -579,6 +579,7 @@ def solve(data):
 
 
 def main():
+    bytes(1 << 24)     # made and dropped: the allocator learns from it to keep freed memory for reuse
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     for name in os.listdir(source):
