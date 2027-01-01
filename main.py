@@ -26,25 +26,27 @@ OFF = [ALL ^ x for x in ON]
 BACK = [(1 << i, x) for i, x in enumerate(OFF)] * 80  # to give a place back: its step, the fillings without it
 
 
-class Exact(dict):
-    """The fillings with exactly k mines among some cells, by cells + PRIVATE * k; made when first
-    asked for, from the same with one cell less."""
+class Ways(dict):
+    """By a set of cells: the fillings with exactly 0, 1, 2, ... mines among them, made when first asked
+    for from the list of the set without its last cell. A table there does not depend on that cell, so
+    a ^ (a ^ b) & on takes a where the cell is free and b where it is a mine."""
 
-    def __missing__(self, key):
-        k, cells = divmod(key, PRIVATE)
-        if k > cells.bit_count():
-            return 0
+    def __missing__(self, cells):
         i = cells.bit_length() - 1
-        key ^= 1 << i
-        got = self[key] & OFF[i]
-        if k:
-            got |= self[key - PRIVATE] & ON[i]
-        self[key ^ 1 << i] = got
+        less = self[cells ^ 1 << i]
+        on = ON[i]
+        a = less[0]
+        got = [a & OFF[i]]
+        for b in less[1:]:
+            got.append(b ^ (a ^ b) & on)
+            a = b
+        got.append(a & on)
+        self[cells] = got
         return got
 
 
-EXACT = Exact()
-EXACT[0] = ALL
+WAYS = Ways()
+WAYS[0] = [ALL]
 
 
 class Fit(dict):
@@ -52,16 +54,14 @@ class Fit(dict):
     by the same key, those in which the shared cells alone meet the want: no private cell is a mine."""
 
     def __missing__(self, key):
-        cells = key % PRIVATE
+        ways = WAYS[key % PRIVATE]
         want = key // WANT
         private = key // PRIVATE & 15
-        k = cells + want * PRIVATE
-        NONE[key] = got = EXACT[k]
-        while want and private:
-            want -= 1
-            private -= 1
-            k -= PRIVATE
-            got |= EXACT[k]
+        got = ways[want] if want < len(ways) else 0
+        if private:
+            NONE[key] = got
+            for x in ways[max(want - private, 0):want]:
+                got |= x
         self[key] = got
         return got
 
@@ -209,6 +209,13 @@ def peel(w, cells, live, w0, w1, w2, full, turns):
         live &= keep | x | d
 
 
+def all_mines(key, private):
+    """The fillings that leave a mine for every private cell of a digit."""
+    ways = WAYS[key % PRIVATE]
+    k = key // WANT - private
+    return ways[k] if k < len(ways) else 0
+
+
 def every(text):
     """Places of the ones in a text."""
     out = []
@@ -294,7 +301,7 @@ def left(w, numbers, ends_at, live, shared, private, w0, w1, w2, size):
                     if x == fits:
                         known = safes
                     elif not x and (private == 1 or key // WANT >= private and
-                                    not fits & ~EXACT[key % PRIVATE + (key // WANT - private) * PRIVATE]):
+                                    not fits & ~all_mines(key, private)):
                         known = mines
                     else:
                         continue
